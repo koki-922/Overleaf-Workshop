@@ -51,7 +51,6 @@ export class LocalReplicaSCMProvider extends BaseSCM {
     private baseCache: {[key:string]: Uint8Array} = {};
     private vfsWatcher?: vscode.FileSystemWatcher;
     private localWatcher?: vscode.FileSystemWatcher;
-    private saveListener?: vscode.Disposable;
     private ignorePatterns: string[] = [
         '**/.*',
         '**/.*/**',
@@ -80,6 +79,7 @@ export class LocalReplicaSCMProvider extends BaseSCM {
         '**/*.synctex',
     ];
     private recentCreates: Map<string, number> = new Map();
+    private recentSaves: Map<string, number> = new Map();
 
     constructor(
         protected readonly vfs: VirtualFileSystem,
@@ -418,7 +418,26 @@ export class LocalReplicaSCMProvider extends BaseSCM {
         // [local] Windows ではドライブ文字の大文字・小文字（/C: と /c:）の違いで一致しないことがある
         const norm = (p: string) => process.platform==='win32' ? p.toLowerCase() : p;
         if (!norm(docUri.path).startsWith(norm(basePath))) { return; }
+        this.recentSaves.set(docUri.path.toLowerCase(), Date.now());
+        syncLog(`save ${docUri.fsPath}`);
         this.syncToVFS(docUri, 'update');
+    }
+
+    /**
+     * [local] 外からの書き換え（Claude、git など）を上げる（syncOnFileChange が有効なときだけ呼ばれる）。
+     * 直前（3 秒以内）にエディタで保存したファイルは onDocumentSaved で上げているので飛ばす
+     */
+    private onLocalChanged(localUri: vscode.Uri) {
+        const saved = this.recentSaves.get(localUri.path.toLowerCase());
+        if (saved!==undefined && Date.now()-saved<3000) { return; }
+        const relPath = localUri.path.slice(this.baseUri.path.length);
+        if (this.matchIgnorePatterns(relPath)) { return; }
+        if (!shouldUploadNewFile(relPath)) {
+            syncLog(`change ${relPath}: skipped (not in upload list)`);
+            return;
+        }
+        syncLog(`change ${localUri.fsPath}`);
+        this.syncToVFS(localUri, 'update');
     }
 
     private async initWatch() {
@@ -447,25 +466,32 @@ export class LocalReplicaSCMProvider extends BaseSCM {
         syncLog(`initWatch base=${this.baseUri.toString()}`);
         await this.overwrite();
 
-        // Listen for explicit user saves (not file system changes) to push local edits.
-        // File system watchers would also fire for git operations, compilation outputs,
-        // and other external modifications, causing unwanted sync (issues #299, #323).
-        this.saveListener = vscode.workspace.onDidSaveTextDocument(
-            doc => this.onDocumentSaved(doc)
-        );
+        const syncOnFileChange = vscode.workspace
+            .getConfiguration('overleaf-workshop.localReplica.syncOnFileChange')
+            .get<boolean>('enabled', false);
+
+        // [local] 元（#398）は、syncOnFileChange を有効にすると保存の見張りを外し、ファイルの変更の見張りだけにしていた。
+        // ここでは保存の見張りは常に残し（どのファイルでも Ctrl+S で上がる）、有効なときは外からの書き換えも、
+        // uploadNewFilePatterns に当てはまるファイルだけ上げる（ビルドの生成物などは上げない）。
+        // エディタで保存したときは変更の見張りも反応するので、直前（3 秒以内）に保存したファイルは二重に上げない
+        const saveListener = vscode.workspace.onDidSaveTextDocument(doc => this.onDocumentSaved(doc));
+        const changeListener = syncOnFileChange
+            ? this.localWatcher.onDidChange(uri => this.onLocalChanged(uri))
+            : { dispose: () => {} };
+        syncLog(`syncOnFileChange=${syncOnFileChange}`);
 
         return [
             // sync from vfs to local
             this.vfsWatcher.onDidChange(async uri => await this.syncFromVFS(uri, 'update')),
             this.vfsWatcher.onDidCreate(async uri => await this.syncFromVFS(uri, 'update')),
             this.vfsWatcher.onDidDelete(async uri => await this.syncFromVFS(uri, 'delete')),
-            // sync from local to vfs: file updates via editor saves (onDidSaveTextDocument above),
-            // file creation and deletion still via watcher (these are explicit user actions)
+            // sync from local to vfs: editor saves always; external changes when syncOnFileChange is enabled;
+            // file creation and deletion via the file-system watchers
+            saveListener,
+            changeListener,
             this.localWatcher.onDidCreate(async uri => this.onLocalCreated('vscode', uri)),
             this.localWatcher.onDidDelete(async uri => { syncLog(`delete(vscode) ${uri.fsPath}`); await this.syncToVFS(uri, 'delete'); }),
             this.startNodeWatcher(),
-            // include save listener for proper disposal
-            this.saveListener,
         ];
     }
 
