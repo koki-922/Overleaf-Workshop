@@ -5,7 +5,7 @@ import * as DiffMatchPatch from 'diff-match-patch';
 import { minimatch } from 'minimatch';
 import { BaseSCM, CommitItem, SettingItem } from ".";
 import { VirtualFileSystem, parseUri } from '../core/remoteFileSystemProvider';
-import { syncLog } from '../utils/syncLog';
+import { syncLog, describeError } from '../utils/syncLog';
 
 const IGNORE_SETTING_KEY = 'ignore-patterns';
 
@@ -331,7 +331,7 @@ export class LocalReplicaSCMProvider extends BaseSCM {
                         if (action==='push') { await vscode.workspace.fs.readFile(toUri); } // update remote cache
                     } catch (error) {
                         console.error(error);
-                        syncLog(`  ${action} failed ${relPath}: ${error}`);
+                        syncLog(`  ${action} failed ${relPath}: ${describeError(error)}`);
                     }
                 }
                 else {
@@ -377,7 +377,9 @@ export class LocalReplicaSCMProvider extends BaseSCM {
             syncLog(`  push skipped (not in upload list) ${relPath}`);
             return;
         }
-        this.syncToVFS(localUri, 'update');
+        // [local] 一時ファイルを作って名前を変える書き換え（Claude の Edit など）では、「作成」と「変更」の知らせが
+        // 両方来て、同時に 2 回上げて 1 回が失敗していた。変更と同じ待ち合わせに入れて 1 回だけ上げる
+        this.schedulePush(localUri);
     }
 
     /**
@@ -436,8 +438,14 @@ export class LocalReplicaSCMProvider extends BaseSCM {
             syncLog(`change ${relPath}: skipped (not in upload list)`);
             return;
         }
-        // 1 回の書き換えで変更の知らせが 2 回以上来ることがある（同時に 2 回上げると失敗したり、
-        // 差分が二重にかかったりする）ので、最後の知らせから 1 秒待って 1 回だけ上げる
+        this.schedulePush(localUri);
+    }
+
+    /**
+     * [local] 1 回の書き換えで知らせが 2 回以上来ることがある（同時に 2 回上げると失敗したり、
+     * 差分が二重にかかったりする）ので、最後の知らせから 1 秒待って 1 回だけ上げる
+     */
+    private schedulePush(localUri: vscode.Uri) {
         const key = localUri.path.toLowerCase();
         const pending = this.pendingChanges.get(key);
         if (pending) { clearTimeout(pending); }

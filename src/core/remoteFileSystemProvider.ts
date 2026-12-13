@@ -9,7 +9,7 @@ import { ClientManager } from '../collaboration/clientManager';
 import { EventBus } from '../utils/eventBus';
 import { SCMCollectionProvider } from '../scm/scmCollectionProvider';
 import { ExtendedBaseAPI, ProjectLinkedFileProvider, UrlLinkedFileProvider } from '../api/extendedBase';
-import { syncLog } from '../utils/syncLog';
+import { syncLog, describeError } from '../utils/syncLog';
 
 const __OUTPUTS_ID = `${ROOT_NAME}-outputs`;
 
@@ -850,6 +850,34 @@ export class VirtualFileSystem extends vscode.Disposable {
                     throw vscode.FileSystemError.Unavailable(uri);
                 }
             }
+            // [local] 書き込みが断られたら（版のずれなど）、文書を開き直して 1 回だけやり直す
+            for (let attempt=1; ; attempt++) {
+                try {
+                    await this.applyDocUpdate(doc, _content);
+                    break;
+                } catch (error) {
+                    syncLog(`  applyOtUpdate failed ${uri.path} (attempt ${attempt}): ${describeError(error)}`);
+                    if (attempt>=2) { throw error; }
+                    try { await this.socket.leaveDoc(doc._id); } catch (e) { /* 開いていなければ失敗してよい */ }
+                    doc.version = undefined; doc.remoteCache = undefined; doc.localCache = undefined;
+                    await this.openFile(uri);
+                    syncLog(`  rejoined ${uri.path} (v${doc.version})`);
+                }
+            }
+            setTimeout(() => {
+                this.notify([
+                    {type: vscode.FileChangeType.Changed, uri: uri}
+                ]);
+            }, 10);
+        }
+    }
+
+    // [local] 元は writeFile の中にあった、差分を作って Overleaf に送る部分
+    private async applyDocUpdate(doc: DocumentEntity, _content: string) {
+        {
+            if (doc.version===undefined || doc.localCache===undefined || doc.remoteCache===undefined) {
+                throw new Error('document is not joined');
+            }
             const dmp = new DiffMatchPatch();
             const patches = dmp.patch_make(doc.localCache,  doc.remoteCache);
 
@@ -893,12 +921,7 @@ export class VirtualFileSystem extends vscode.Disposable {
             await this.socket.applyOtUpdate(doc._id, update);
             doc.localCache = mergeRes;
             doc.remoteCache = mergeRes;
-            setTimeout(() => {
-                this.notify([
-                    {type: vscode.FileChangeType.Changed, uri: uri}
-                ]);
-            }, 10);
-            doc.lastVersion = doc.version;                
+            doc.lastVersion = doc.version;
         }
     }
 
