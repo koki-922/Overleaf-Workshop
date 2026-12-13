@@ -4,6 +4,7 @@
 > **Personal fork** of [overleaf-workshop/overleaf-workshop](https://github.com/overleaf-workshop/overleaf-workshop) v0.15.10 (branch `yamada-local`), installed from a local VSIX as `koki-922.overleaf-workshop-local` so that Marketplace updates do not overwrite it. Changes to Local Replica (marked `[local]` in the source):
 > - New files created outside VS Code are uploaded: the local watcher is given the base `Uri` instead of a path string (it did not fire on Windows), with a Node `fs.watch` as backup.
 > - File upload works again: `uploadFile` builds the multipart body with undici's `FormData`/`Blob` (npm `form-data` passed to undici `fetch` was rejected by Overleaf with 400 `invalid_upload_request`).
+> - External changes (from upstream #398, `localReplica.syncOnFileChange.enabled`): editor saves are still always pushed; external changes are pushed only for files matching `uploadNewFilePatterns`, debounced so one write is pushed once.
 > - Settings `overleaf-workshop.localReplica.uploadNewFilePatterns` (which new files to upload) and `overleaf-workshop.localReplica.syncLogFile` (sync log).
 > - Saves are no longer silently dropped: `writeFile` rejoins the doc when its cache is missing; `shouldPropagate` only skips content that is already in sync.
 > - Windows drive-letter case is ignored when matching saved documents to the replica.
