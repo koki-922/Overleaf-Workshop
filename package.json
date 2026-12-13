@@ -1,6 +1,6 @@
 {
-  "name": "overleaf-workshop",
-  "displayName": "%extension.displayName%",
+  "name": "overleaf-workshop-local",
+  "displayName": "Overleaf Workshop (local fork)",
   "description": "%extension.description%",
   "version": "0.15.10",
   "icon": "resources/icons/app_icon.png",
@@ -8,7 +8,7 @@
     "name": "iamhyc",
     "email": "ychong@petalmail.com"
   },
-  "publisher": "iamhyc",
+  "publisher": "koki-922",
   "contributors": [
     {
       "name": "iamhyc",
@@ -527,6 +527,19 @@
           "default": true,
           "scope": "machine",
           "markdownDescription": "%configuration.formatWithLineBreak.enabled.markdownDescription%"
+        },
+        "overleaf-workshop.localReplica.uploadNewFilePatterns": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "machine",
+          "markdownDescription": "(local fork) Glob patterns (relative to the replica root, starting with `/`) of newly created local files that are uploaded to Overleaf automatically. Empty = upload every new file. Saves (Ctrl+S) and deletions of existing files are not affected. Example: `[\"/**/*.{tex,bib,sty}\", \"/Figure/**/*.{png,pdf}\"]`"
+        },
+        "overleaf-workshop.localReplica.syncLogFile": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "(local fork) Absolute path of a file to which Local Replica sync events (create, delete, push, upload result) are appended. Empty = no log."
         }
       }
     },

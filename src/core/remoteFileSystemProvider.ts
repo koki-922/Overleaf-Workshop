@@ -9,6 +9,7 @@ import { ClientManager } from '../collaboration/clientManager';
 import { EventBus } from '../utils/eventBus';
 import { SCMCollectionProvider } from '../scm/scmCollectionProvider';
 import { ExtendedBaseAPI, ProjectLinkedFileProvider, UrlLinkedFileProvider } from '../api/extendedBase';
+import { syncLog } from '../utils/syncLog';
 
 const __OUTPUTS_ID = `${ROOT_NAME}-outputs`;
 
@@ -671,12 +672,12 @@ export class VirtualFileSystem extends vscode.Disposable {
         } else {
             const parentFolderId = parentFolder._id;
             const _res = await this.api.uploadFile(identity, this.projectId, parentFolderId, fileName, content);
+            syncLog(`  upload ${fileName}: ${_res.type}${_res.message ? ' ' + _res.message : ''}`);
             if (_res.type==='success' && _res.entity!==undefined) {
                 res = _res.entity;
             } else {
-                if (_res.message!==undefined) {
-                    vscode.window.showErrorMessage(_res.message);
-                }
+                // [local] 元はメッセージがないと何も出さなかった（失敗に気づけない）
+                vscode.window.showErrorMessage(`Overleaf: ${fileName} をアップロードできませんでした${_res.message ? '（' + _res.message + '）' : ''}`);
             }
         }
         if (res && res._type) {
@@ -837,7 +838,17 @@ export class VirtualFileSystem extends vscode.Disposable {
             const doc = fileEntity as DocumentEntity;
             const _content = new TextDecoder().decode(content);
             if (doc.version===undefined || doc.localCache===undefined || doc.remoteCache===undefined) {
-                return;
+                // [local] 版がずれて控えが捨てられていると、元は何もせず return していた（保存が黙って捨てられる）。
+                // 文書を開き直して（joinDoc）控えと版を取り直してから書き込む。それでもだめなら通知する
+                try {
+                    await this.openFile(uri);
+                } catch (error) {
+                    console.error(error);
+                }
+                if (doc.version===undefined || doc.localCache===undefined || doc.remoteCache===undefined) {
+                    vscode.window.showWarningMessage(`Overleaf: ${uri.path} を Overleaf に書き込めませんでした（文書を開き直せませんでした）`);
+                    throw vscode.FileSystemError.Unavailable(uri);
+                }
             }
             const dmp = new DiffMatchPatch();
             const patches = dmp.patch_make(doc.localCache,  doc.remoteCache);

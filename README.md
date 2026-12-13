@@ -1,6 +1,15 @@
 # Overleaf Workshop
 
 [![GitHub Repo stars](https://img.shields.io/github/stars/overleaf-workshop/Overleaf-Workshop)](https://github.com/overleaf-workshop/Overleaf-Workshop)
+> **Personal fork** of [overleaf-workshop/overleaf-workshop](https://github.com/overleaf-workshop/overleaf-workshop) v0.15.10 (branch `yamada-local`), installed from a local VSIX as `koki-922.overleaf-workshop-local` so that Marketplace updates do not overwrite it. Changes to Local Replica (marked `[local]` in the source):
+> - New files created outside VS Code are uploaded: the local watcher is given the base `Uri` instead of a path string (it did not fire on Windows), with a Node `fs.watch` as backup.
+> - File upload works again: `uploadFile` builds the multipart body with undici's `FormData`/`Blob` (npm `form-data` passed to undici `fetch` was rejected by Overleaf with 400 `invalid_upload_request`).
+> - Settings `overleaf-workshop.localReplica.uploadNewFilePatterns` (which new files to upload) and `overleaf-workshop.localReplica.syncLogFile` (sync log).
+> - Saves are no longer silently dropped: `writeFile` rejoins the doc when its cache is missing; `shouldPropagate` only skips content that is already in sync.
+> - Windows drive-letter case is ignored when matching saved documents to the replica.
+>
+> Build: `npm ci`, `cd views/chat-view && npm ci && cd ../..`, `npx @vscode/vsce package`, then `code --install-extension <vsix>`.
+
 [![version](https://vsmarketplacebadges.dev/version-short/iamhyc.overleaf-workshop.jpg)](https://marketplace.visualstudio.com/items?itemName=iamhyc.overleaf-workshop)
 [![installs](https://vsmarketplacebadges.dev/installs-short/iamhyc.overleaf-workshop.jpg)](https://marketplace.visualstudio.com/items?itemName=iamhyc.overleaf-workshop)
 [![rating](https://vsmarketplacebadges.dev/rating-short/iamhyc.overleaf-workshop.jpg)](https://marketplace.visualstudio.com/items?itemName=iamhyc.overleaf-workshop&ssr=false#review-details)

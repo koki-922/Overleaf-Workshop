@@ -1,10 +1,21 @@
 import * as vscode from 'vscode';
+import * as fs from 'fs';
+import * as path from 'path';
 import * as DiffMatchPatch from 'diff-match-patch';
 import { minimatch } from 'minimatch';
 import { BaseSCM, CommitItem, SettingItem } from ".";
 import { VirtualFileSystem, parseUri } from '../core/remoteFileSystemProvider';
+import { syncLog } from '../utils/syncLog';
 
 const IGNORE_SETTING_KEY = 'ignore-patterns';
+
+// [local] 新しく作ったファイルのうち、Overleaf に自動で上げるもの（設定 overleaf-workshop.localReplica.uploadNewFilePatterns）。
+// 空なら元どおりすべて上げる。既にあるファイルの保存（Ctrl+S）と削除はこの設定に関係なく上がる
+function shouldUploadNewFile(relPath: string): boolean {
+    const patterns = vscode.workspace.getConfiguration('overleaf-workshop').get<string[]>('localReplica.uploadNewFilePatterns', []);
+    if (patterns.length === 0) { return true; }
+    return patterns.some(p => minimatch(relPath, p, { nocase: true }));
+}
 
 type FileCache = {date:number, hash:number};
 
@@ -63,7 +74,12 @@ export class LocalReplicaSCMProvider extends BaseSCM {
         '**/*.xdv',
         '**/main.pdf',
         '**/output.pdf',
+        // [local] 手元の pLaTeX / dvipdfmx のビルドの生成物
+        '**/*.dvi',
+        '**/*.xbb',
+        '**/*.synctex',
     ];
+    private recentCreates: Map<string, number> = new Map();
 
     constructor(
         protected readonly vfs: VirtualFileSystem,
@@ -187,21 +203,21 @@ export class LocalReplicaSCMProvider extends BaseSCM {
     }
 
     private shouldPropagate(action: 'push'|'pull', relPath: string, content?: Uint8Array): boolean {
+        // [local] 元の判定は、前に上げようとした内容と同じなら上げず、「最後に上げた内容 (cache[0])」と
+        // 「最後に受け取った内容 (cache[1])」が食い違うと、500ms 以内でない限りずっと上げなかった。
+        // 上げるのに一度失敗すると食い違ったままになり、Reload するまで保存が上がらなくなる。
+        // 止めるのは、すでに同じ内容になっているとき（行ったり来たりの繰り返しを防ぐため）だけにする:
+        //   push: Overleaf から最後に受け取った内容と同じなら上げない
+        //   pull: 最後に受け取った内容と同じか、直前（5 秒以内）に自分で上げた内容と同じなら書かない
         const now = Date.now();
         const cache = this.bypassCache.get(relPath);
         if (cache) {
             const thisHash = hashCode(content);
-            // console.log(action, relPath, `[${cache[0].hash}, ${cache[1].hash}]`, thisHash);
-            if (action==='push' && cache[0].hash===thisHash) { return false; }
-            if (action==='pull' && cache[1].hash===thisHash) { return false; }
-            if (cache[0].hash!==cache[1].hash) {
-                if (action==='push' && now-cache[0].date<500 || action==='pull' && now-cache[1].date<500) {
-                    this.setBypassCache(relPath, content, action);
-                    return true;
-                }
-                this.setBypassCache(relPath, content, action);
-                return false;
-            }
+            const skip = action==='push'
+                ? cache[1].hash===thisHash
+                : (cache[1].hash===thisHash || (cache[0].hash===thisHash && now-cache[0].date<5000));
+            this.setBypassCache(relPath, content, action);
+            return !skip;
         }
         this.setBypassCache(relPath, content, action);
         return true;
@@ -275,12 +291,15 @@ export class LocalReplicaSCMProvider extends BaseSCM {
     private bypassSync(action:'push'|'pull', type:'update'|'delete', relPath: string, content?: Uint8Array): boolean {
         // bypass ignore files
         if (this.matchIgnorePatterns(relPath)) {
+            if (action==='push') { syncLog(`  push skipped (ignore pattern) ${relPath}`); }
             return true;
         }
         // synchronization propagation check
         if (!this.shouldPropagate(action, relPath, content)) {
+            if (action==='push') { syncLog(`  push skipped (same content) ${relPath}`); }
             return true;
         }
+        if (action==='push') { syncLog(`  push ${type} ${relPath}`); }
         // otherwise, log the synchronization
         console.log(`${new Date().toLocaleString()} [${action}] ${type} "${relPath}"`);
         return false;
@@ -311,6 +330,7 @@ export class LocalReplicaSCMProvider extends BaseSCM {
                         if (action==='push') { await vscode.workspace.fs.readFile(toUri); } // update remote cache
                     } catch (error) {
                         console.error(error);
+                        syncLog(`  ${action} failed ${relPath}: ${error}`);
                     }
                 }
                 else {
@@ -335,7 +355,54 @@ export class LocalReplicaSCMProvider extends BaseSCM {
         const basePath = this.baseUri.path;
         const relPath = localUri.path.slice(basePath.length);
         const vfsUri = this.vfs.pathToUri(relPath);
+        syncLog(`syncToVFS ${type} ${relPath}`);
         this.applySync('push', type, relPath, localUri, vfsUri);
+    }
+
+    /**
+     * [local] 手元で新しく作られたファイルを上げる（VS Code の見張りと Node の fs.watch の両方から呼ばれる）。
+     * 同じファイルを 5 秒以内に二重に上げない。uploadNewFilePatterns に当てはまらないものは上げない
+     */
+    private onLocalCreated(source: string, localUri: vscode.Uri) {
+        const key = localUri.path.toLowerCase();
+        const now = Date.now();
+        const last = this.recentCreates.get(key);
+        const duplicate = last!==undefined && now-last<5000;
+        syncLog(`create(${source}) ${localUri.fsPath}${duplicate ? ' (skip: duplicate)' : ''}`);
+        if (duplicate) { return; }
+        this.recentCreates.set(key, now);
+        const relPath = localUri.path.slice(this.baseUri.path.length);
+        if (!shouldUploadNewFile(relPath)) {
+            syncLog(`  push skipped (not in upload list) ${relPath}`);
+            return;
+        }
+        this.syncToVFS(localUri, 'update');
+    }
+
+    /**
+     * [local] VS Code の見張りの予備として Node の fs.watch でも見張る。
+     * 作成日時が 15 秒以内のファイル（新しく作られたもの）だけを扱い、外からの書き換えは上げない
+     */
+    private startNodeWatcher(): vscode.Disposable {
+        const root = this.baseUri.fsPath;
+        try {
+            const watcher = fs.watch(root, { recursive: true }, (eventType, filename) => {
+                if (eventType!=='rename' || !filename) { return; }
+                const full = path.join(root, filename.toString());
+                setTimeout(() => {
+                    fs.stat(full, (err, st) => {
+                        if (err || !st.isFile()) { return; }
+                        if (Date.now() - st.birthtimeMs > 15000) { return; }
+                        this.onLocalCreated('fs.watch', vscode.Uri.file(full));
+                    });
+                }, 1500); // 書き終わるのを待つ
+            });
+            syncLog(`fs.watch started: ${root}`);
+            return { dispose: () => watcher.close() };
+        } catch (error) {
+            syncLog(`fs.watch failed: ${error}`);
+            return { dispose: () => {} };
+        }
     }
 
     /**
@@ -348,7 +415,9 @@ export class LocalReplicaSCMProvider extends BaseSCM {
         const docUri = doc.uri;
         // Only sync files within our baseUri (ensure path separator boundary)
         const basePath = this.baseUri.path.endsWith('/') ? this.baseUri.path : this.baseUri.path + '/';
-        if (!docUri.path.startsWith(basePath)) { return; }
+        // [local] Windows ではドライブ文字の大文字・小文字（/C: と /c:）の違いで一致しないことがある
+        const norm = (p: string) => process.platform==='win32' ? p.toLowerCase() : p;
+        if (!norm(docUri.path).startsWith(norm(basePath))) { return; }
         this.syncToVFS(docUri, 'update');
     }
 
@@ -372,8 +441,10 @@ export class LocalReplicaSCMProvider extends BaseSCM {
             new vscode.RelativePattern( this.vfs.origin, '**/*' )
         );
         this.localWatcher = vscode.workspace.createFileSystemWatcher(
-            new vscode.RelativePattern( this.baseUri.path, '**/*' )
+            // [local] 元は文字列（this.baseUri.path）を渡していて、Windows では新しいファイルの作成に反応しなかった
+            new vscode.RelativePattern( this.baseUri, '**/*' )
         );
+        syncLog(`initWatch base=${this.baseUri.toString()}`);
         await this.overwrite();
 
         // Listen for explicit user saves (not file system changes) to push local edits.
@@ -390,8 +461,9 @@ export class LocalReplicaSCMProvider extends BaseSCM {
             this.vfsWatcher.onDidDelete(async uri => await this.syncFromVFS(uri, 'delete')),
             // sync from local to vfs: file updates via editor saves (onDidSaveTextDocument above),
             // file creation and deletion still via watcher (these are explicit user actions)
-            this.localWatcher.onDidCreate(async uri => await this.syncToVFS(uri, 'update')),
-            this.localWatcher.onDidDelete(async uri => await this.syncToVFS(uri, 'delete')),
+            this.localWatcher.onDidCreate(async uri => this.onLocalCreated('vscode', uri)),
+            this.localWatcher.onDidDelete(async uri => { syncLog(`delete(vscode) ${uri.fsPath}`); await this.syncToVFS(uri, 'delete'); }),
+            this.startNodeWatcher(),
             // include save listener for proper disposal
             this.saveListener,
         ];

@@ -2,7 +2,8 @@
 import * as stream from 'stream';
 import * as FormData from 'form-data';
 import { v4 as uuidv4 } from 'uuid';
-import { fetch } from 'undici';
+import { fetch, FormData as UndiciFormData } from 'undici';
+import { Blob } from 'buffer';
 import { FileEntity, FileType, FolderEntity, OutputFileEntity } from '../core/remoteFileSystemProvider';
 
 /** Extract set-cookie headers from an undici/Response object. */
@@ -396,8 +397,10 @@ export class BaseAPI {
                         });
                         break;
                     case 'POST':
-                        const content_type = body instanceof FormData ? undefined : {'Content-Type': 'application/json'};
-                        const raw_body = body instanceof FormData ? body : JSON.stringify({
+                        // [local] undici の FormData もフォームとして扱う
+                        const isForm = body instanceof FormData || body instanceof UndiciFormData;
+                        const content_type = isForm ? undefined : {'Content-Type': 'application/json'};
+                        const raw_body = isForm ? body : JSON.stringify({
                             _csrf: this.identity!.csrfToken,
                             ...body
                         });
@@ -598,13 +601,16 @@ export class BaseAPI {
     }
 
     async uploadFile(identity:Identity, projectId:string, parentFolderId:string, filename:string, fileContent:Uint8Array) {
-        const fileStream = stream.Readable.from(fileContent);
-        const formData = new FormData();
+        // [local] 元は npm の form-data（Node のストリーム）を undici の fetch に渡していた。
+        // undici はこれを multipart として送らない（boundary 付きの Content-Type も付かない）ので、
+        // Overleaf は 400 invalid_upload_request を返し、新しいファイルが上がらなかった。
+        // undici の FormData と Blob で組み立てる
         const mimeType = require('mime-types').lookup(filename);
+        const formData = new UndiciFormData();
         formData.append('targetFolderId', parentFolderId);
         formData.append('name', filename);
         formData.append('type', mimeType? mimeType : 'text/plain');
-        formData.append('qqfile', fileStream, {filename});
+        formData.append('qqfile', new Blob([fileContent], {type: mimeType? mimeType : 'application/octet-stream'}), filename);
 
         this.setIdentity(identity);
         return this.request('POST', `project/${projectId}/upload?folder_id=${parentFolderId}`, formData, (res) => {
