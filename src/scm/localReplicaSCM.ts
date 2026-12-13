@@ -80,6 +80,7 @@ export class LocalReplicaSCMProvider extends BaseSCM {
     ];
     private recentCreates: Map<string, number> = new Map();
     private recentSaves: Map<string, number> = new Map();
+    private pendingChanges: Map<string, NodeJS.Timeout> = new Map();
 
     constructor(
         protected readonly vfs: VirtualFileSystem,
@@ -428,16 +429,25 @@ export class LocalReplicaSCMProvider extends BaseSCM {
      * 直前（3 秒以内）にエディタで保存したファイルは onDocumentSaved で上げているので飛ばす
      */
     private onLocalChanged(localUri: vscode.Uri) {
-        const saved = this.recentSaves.get(localUri.path.toLowerCase());
-        if (saved!==undefined && Date.now()-saved<3000) { return; }
         const relPath = localUri.path.slice(this.baseUri.path.length);
+        if (relPath==='' || relPath==='/') { return; } // the replica folder itself
         if (this.matchIgnorePatterns(relPath)) { return; }
         if (!shouldUploadNewFile(relPath)) {
             syncLog(`change ${relPath}: skipped (not in upload list)`);
             return;
         }
-        syncLog(`change ${localUri.fsPath}`);
-        this.syncToVFS(localUri, 'update');
+        // 1 回の書き換えで変更の知らせが 2 回以上来ることがある（同時に 2 回上げると失敗したり、
+        // 差分が二重にかかったりする）ので、最後の知らせから 1 秒待って 1 回だけ上げる
+        const key = localUri.path.toLowerCase();
+        const pending = this.pendingChanges.get(key);
+        if (pending) { clearTimeout(pending); }
+        this.pendingChanges.set(key, setTimeout(() => {
+            this.pendingChanges.delete(key);
+            const saved = this.recentSaves.get(key);
+            if (saved!==undefined && Date.now()-saved<3000) { return; } // エディタの保存で上げ済み
+            syncLog(`change ${localUri.fsPath}`);
+            this.syncToVFS(localUri, 'update');
+        }, 1000));
     }
 
     private async initWatch() {
