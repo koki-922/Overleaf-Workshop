@@ -6,6 +6,7 @@
 > - File upload works again: `uploadFile` builds the multipart body with undici's `FormData`/`Blob` (npm `form-data` passed to undici `fetch` was rejected by Overleaf with 400 `invalid_upload_request`).
 > - External changes (from upstream #398, `localReplica.syncOnFileChange.enabled`): editor saves are still always pushed; external changes are pushed only for files matching `uploadNewFilePatterns`, debounced so one write is pushed once.
 > - Settings `overleaf-workshop.localReplica.uploadNewFilePatterns` (which new files to upload) and `overleaf-workshop.localReplica.syncLogFile` (sync log).
+> - Setting `overleaf-workshop.localReplica.autoRegisterPath`: restores a missing Local Replica registration (e.g. after logout / re-login) for the replica window. URI `vscode://koki-922.overleaf-workshop-local/resync` (e.g. `code --profile <profile> --open-url "<URI>"`) checks login and cookie, restores the registration and reloads the window to resync. The sync log records disconnects, re-login needed (`【再ログインが必要】`), push failures, and files replaced by the initial overwrite (backed up to `<log dir>/overleaf_overwritten/`).
 > - Saves are no longer silently dropped: `writeFile` rejoins the doc when its cache is missing; `shouldPropagate` only skips content that is already in sync.
 > - Windows drive-letter case is ignored when matching saved documents to the replica.
 >
