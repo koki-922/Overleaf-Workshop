@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 import { ROOT_NAME } from '../consts';
 import { ProjectTagsResponseSchema } from '../api/base';
 import { GlobalStateManager } from '../utils/globalStateManager';
+import { onLoggedIn } from '../scm/replicaResync';
+import { syncLog, RELOGIN_MARK } from '../utils/syncLog';
 import { VirtualFileSystem, parseUri } from './remoteFileSystemProvider';
 import { LocalReplicaSCMProvider } from '../scm/localReplicaSCM';
 
@@ -105,6 +107,8 @@ export class ProjectManagerProvider implements vscode.TreeDataProvider<DataItem>
                 return GlobalStateManager.fetchServerProjects(this.context, element.api, element.name)
                 .catch(() => {
                     // Direct logout if cookie expired
+                    // [local] このログアウトで Local Replica の登録も消える
+                    syncLog(`${RELOGIN_MARK} ${element.name} の Cookie の期限が切れたので、拡張機能がログアウトします`);
                     GlobalStateManager.logoutServer(this.context, element.api, element.name)
                     .then(success => {
                         if (success) {
@@ -226,6 +230,7 @@ export class ProjectManagerProvider implements vscode.TreeDataProvider<DataItem>
                 .then(success => {
                     if (success) {
                         this.refresh();
+                        onLoggedIn(this.context, server.name); // [local] replica のウィンドウなら登録を戻して同期をやり直す
                     } else {
                         vscode.window.showErrorMessage( vscode.l10n.t('Login failed.') );
                     }
@@ -244,6 +249,7 @@ export class ProjectManagerProvider implements vscode.TreeDataProvider<DataItem>
                 .then(success => {
                     if (success) {
                         this.refresh();
+                        onLoggedIn(this.context, server.name); // [local] replica のウィンドウなら登録を戻して同期をやり直す
                     } else {
                         vscode.window.showErrorMessage( vscode.l10n.t('Login failed.') );
                     }

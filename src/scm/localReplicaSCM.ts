@@ -89,7 +89,8 @@ export class LocalReplicaSCMProvider extends BaseSCM {
         super(vfs, baseUri);
     }
 
-    private static sanitizeProjectFolderName(projectName: string): string {
+    // [local] 登録の自動復元（replicaResync.ts）からも使うので public にした
+    public static sanitizeProjectFolderName(projectName: string): string {
         let sanitized = projectName;
         if (process.platform==='win32') {
             sanitized = projectName
@@ -252,6 +253,11 @@ export class LocalReplicaSCMProvider extends BaseSCM {
                 }
             }
 
+            // [local] 手元の内容を Overleaf の内容で上書きすることを記録し、違っていたファイルは上書きの前に控えを残す
+            syncLog(`overwrite: replica（${this.baseUri.fsPath}）を Overleaf の内容に合わせます（${files.length} 個。手元にしかない変更は上書きされます）`);
+            const overwritten: string[] = [];
+            let backupDir: string | undefined = undefined;
+
             // sync the files
             const total = files.length;
             for (let i=0; i<total; i++) {
@@ -264,6 +270,12 @@ export class LocalReplicaSCMProvider extends BaseSCM {
                 const localContent = await this.readFile(relPath);
                 const remoteContent = await vscode.workspace.fs.readFile(vfsUri);
                 if (baseContent===undefined || localContent===undefined) {
+                    if (localContent!==undefined && Buffer.compare(Buffer.from(localContent), Buffer.from(remoteContent))!==0) {
+                        backupDir = backupDir ?? this.makeOverwriteBackupDir();
+                        overwritten.push(relPath);
+                        syncLog(`  overwrite ${relPath}: 手元の内容と Overleaf の内容が違うので、Overleaf の内容で上書きします${backupDir ? `（手元の版の控え: ${path.join(backupDir, relPath)}）` : ''}`);
+                        if (backupDir) { this.backupLocalFile(backupDir, relPath, localContent); }
+                    }
                     this.setBypassCache(relPath, remoteContent);
                     await this.writeFile(relPath, remoteContent);
                 } else {
@@ -285,8 +297,35 @@ export class LocalReplicaSCMProvider extends BaseSCM {
                 }
             }
 
+            syncLog(`overwrite: 終わりました（Overleaf の内容で上書きしたファイル ${overwritten.length} 個${overwritten.length ? `: ${overwritten.join(', ')}` : ''}）`);
             return true;
         });
+    }
+
+    /**
+     * [local] 上書きされる手元のファイルの控えを置くフォルダ（同期の記録のファイルと同じフォルダの overleaf_overwritten/<日時>）。
+     * 記録のファイルの設定が空か、控えのフォルダが replica の中になるときは控えを残さない（replica の中のファイルは Overleaf に上がる）
+     */
+    private makeOverwriteBackupDir(): string | undefined {
+        const logFile = vscode.workspace.getConfiguration('overleaf-workshop').get<string>('localReplica.syncLogFile', '');
+        if (!logFile) { return undefined; }
+        const d = new Date();
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const stamp = `${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+        const dir = path.join(path.dirname(logFile), 'overleaf_overwritten', stamp);
+        const base = this.baseUri.fsPath.toLowerCase();
+        if (dir.toLowerCase().startsWith(base + path.sep) || dir.toLowerCase()===base) { return undefined; }
+        return dir;
+    }
+
+    private backupLocalFile(backupDir: string, relPath: string, content: Uint8Array) {
+        try {
+            const target = path.join(backupDir, relPath);
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.writeFileSync(target, content);
+        } catch (error) {
+            syncLog(`  overwrite ${relPath}: 控えを残せませんでした: ${describeError(error)}`);
+        }
     }
 
     private bypassSync(action:'push'|'pull', type:'update'|'delete', relPath: string, content?: Uint8Array): boolean {
@@ -331,7 +370,8 @@ export class LocalReplicaSCMProvider extends BaseSCM {
                         if (action==='push') { await vscode.workspace.fs.readFile(toUri); } // update remote cache
                     } catch (error) {
                         console.error(error);
-                        syncLog(`  ${action} failed ${relPath}: ${describeError(error)}`);
+                        // [local] push の失敗は「Overleaf に上がっていない」とはっきり書く
+                        syncLog(`  ${action} failed ${relPath}${action==='push' ? '（Overleaf に上がっていません）' : '（手元に書けていません）'}: ${describeError(error)}`);
                     }
                 }
                 else {

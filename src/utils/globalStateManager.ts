@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { Identity, BaseAPI, ProjectPersist } from '../api/base';
 import { SocketIOAPI } from '../api/socketio';
 import { ExtendedBaseAPI } from '../api/extendedBase';
+import { syncLog, RELOGIN_MARK } from './syncLog';
 
 const keyServerPersists: string = 'overleaf-servers';
 const keyPdfViewPersists: string = 'overleaf-pdf-viewers';
@@ -107,6 +108,8 @@ export class GlobalStateManager {
             await api.logout(server.login.identity);
             delete server.login;
             context.globalState.update(keyServerPersists, persists);
+            // [local] ログアウトすると Local Replica の登録（login.projects[].scm）も消える
+            syncLog(`logout: ${name} からログアウトしました（Local Replica の登録も消えました。同期するにはログインし直す）`);
             return true;
         } else {
             return false;
@@ -142,6 +145,8 @@ export class GlobalStateManager {
                 // regex match for cookie expired
                 const cookieExpireRegex = /^302/;
                 if (res.message && cookieExpireRegex.test(res.message)) {
+                    // [local] 同期の記録にも残す
+                    syncLog(`${RELOGIN_MARK} ${name} の Cookie の期限が切れています（プロジェクト一覧を取れない: ${res.message}）`);
                     vscode.window.showErrorMessage(vscode.l10n.t('Cookie Expired. Please Re-Login'));
                     return Promise.reject();
                 }
@@ -172,6 +177,13 @@ export class GlobalStateManager {
             const socket = new SocketIOAPI(server.url, api, server.login.identity, projectId);
             return {api, socket};
         }
+    }
+
+    // [local] ログイン情報のプロジェクト一覧にそのプロジェクトがあるか（Local Replica の登録はその中に置かれる）
+    static hasServerProject(context:vscode.ExtensionContext, serverName:string, projectId:string): boolean {
+        const persists = context.globalState.get<ServerPersistMap>(keyServerPersists, {});
+        const server   = persists[serverName];
+        return server?.login?.projects?.some(project => project.id===projectId) ?? false;
     }
 
     static getServerProjectSCMPersists(context:vscode.ExtensionContext, serverName:string, projectId:string) {

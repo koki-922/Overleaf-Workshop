@@ -60,7 +60,8 @@
   ],
   "activationEvents": [
     "onFileSystem:overleaf-workshop",
-    "workspaceContains:.overleaf/settings.json"
+    "workspaceContains:.overleaf/settings.json",
+    "onUri"
   ],
   "main": "./out/extension.js",
   "l10n": "./l10n",
@@ -546,6 +547,12 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "(local fork) Absolute path of a file to which Local Replica sync events (create, delete, push, upload result) are appended. Empty = no log."
+        },
+        "overleaf-workshop.localReplica.autoRegisterPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "(local fork) Parent folder of the Local Replica, the same path you would type into \"Create Source Control: Local Replica\" (e.g. `C:\\Users\\me`; the project folder below it is used). When set, and the window's only workspace folder is `<this path>/<project name>` with `.overleaf/settings.json`, a missing Local Replica registration (e.g. after logout / re-login) is restored automatically. The replica is then overwritten with the Overleaf content, as when registering by hand. Empty = off. The URI `vscode://koki-922.overleaf-workshop-local/resync` reconnects and resyncs the replica window."
         }
       }
     },

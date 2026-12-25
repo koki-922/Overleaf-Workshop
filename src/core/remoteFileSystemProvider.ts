@@ -9,7 +9,8 @@ import { ClientManager } from '../collaboration/clientManager';
 import { EventBus } from '../utils/eventBus';
 import { SCMCollectionProvider } from '../scm/scmCollectionProvider';
 import { ExtendedBaseAPI, ProjectLinkedFileProvider, UrlLinkedFileProvider } from '../api/extendedBase';
-import { syncLog, describeError } from '../utils/syncLog';
+import { syncLog, syncStopped, describeError } from '../utils/syncLog';
+import { checkLogin } from '../scm/replicaResync';
 
 const __OUTPUTS_ID = `${ROOT_NAME}-outputs`;
 
@@ -193,6 +194,13 @@ export class VirtualFileSystem extends vscode.Disposable {
             this.retryConnection = 0;
             this.initializing = undefined;
             this.reconnectingNotification = false;
+            // [local] 同期が止まったことを記録する。原因が Cookie の期限切れ・ログアウトなら、再ログインが必要と書く
+            syncLog(`【同期が止まっています】 ${this.serverName} につなげません（${MAX_RETRIES} 回やり直して失敗）。手元の変更は Overleaf に上がりません。resync の URI（vscode://koki-922.overleaf-workshop-local/resync）か Reload Window でやり直してください`);
+            checkLogin(this.context, this.serverName).then(state => {
+                if (state==='not-logged-in') { syncStopped(`${this.serverName} にログインしていません`, true); }
+                else if (state==='cookie-expired') { syncStopped(`${this.serverName} の Cookie の期限が切れています（ログアウトしてからログインし直す）`, true); }
+                else { syncLog(`  ログインと Cookie は有効でした（ネットワークか Overleaf 側の問題の可能性）`); }
+            }).catch(() => {});
             vscode.window.showErrorMessage(
                 vscode.l10n.t('Connection lost: {serverName}', {serverName:this.serverName}),
                 vscode.l10n.t('Reload'),
@@ -260,6 +268,10 @@ export class VirtualFileSystem extends vscode.Disposable {
 
             this.root = undefined;
             return this.socket.joinProject(this.projectId).then(async (project) => {
+                // [local] つながった・つなぎ直したことを記録する
+                syncLog(this.retryConnection>0
+                    ? `connect: ${this.serverName} につなぎ直しました（${this.retryConnection} 回目のやり直しで）。同期を再開し、replica を Overleaf の内容と合わせ直します`
+                    : `connect: ${this.serverName} の ${this.projectName} につながりました`);
                 // Reset retry counter on success
                 this.retryConnection = 0;
                 this.reconnectingNotification = false;
@@ -297,6 +309,10 @@ export class VirtualFileSystem extends vscode.Disposable {
                 return project;
             }).catch((err) => {
                 this.retryConnection += 1;
+                const detail = describeError(err);
+                // 最初の 1 回は接続方式（v1 → v2）を切り替えるために断られるのがふつう
+                const note = detail.includes('projectId') ? '（接続方式を切り替えてやり直します。ふつうのことです）' : '';
+                syncLog(`connect: ${this.serverName} につなげませんでした（${this.retryConnection}/${MAX_RETRIES} 回目）: ${detail}${note}`);
                 return this.initializingPromise;
             });
         };
@@ -449,6 +465,8 @@ export class VirtualFileSystem extends vscode.Disposable {
                     return;
                 }
                 this.lastDisconnectTime = now;
+                // [local] 切れたことを記録する（つなぎ直すまで手元の変更は上がらない）
+                syncLog(`disconnect: ${this.serverName} との接続が切れました。つなぎ直します（つながるまで手元の変更は Overleaf に上がりません）`);
                 // Clear any pending retry timer
                 if (this.retryTimer) {
                     clearTimeout(this.retryTimer);
@@ -847,6 +865,7 @@ export class VirtualFileSystem extends vscode.Disposable {
                 }
                 if (doc.version===undefined || doc.localCache===undefined || doc.remoteCache===undefined) {
                     vscode.window.showWarningMessage(`Overleaf: ${uri.path} を Overleaf に書き込めませんでした（文書を開き直せませんでした）`);
+                    syncLog(`  push failed ${uri.path}: Overleaf に書き込めませんでした（文書を開き直せなかった。接続が切れている可能性）`);
                     throw vscode.FileSystemError.Unavailable(uri);
                 }
             }

@@ -8,6 +8,8 @@ import { HistoryViewProvider } from './historyViewProvider';
 import { GlobalStateManager } from '../utils/globalStateManager';
 import { EventBus } from '../utils/eventBus';
 import { ROOT_NAME } from '../consts';
+import { ensureLocalReplicaRegistered } from './replicaResync';
+import { syncLog, describeError } from '../utils/syncLog';
 
 const supportedSCMs = [
     LocalReplicaSCMProvider,
@@ -120,7 +122,13 @@ export class SCMCollectionProvider extends vscode.Disposable {
         this.statusBarItem.show();
     }
 
-    private initSCMs() {
+    private async initSCMs() {
+        // [local] Local Replica の登録が消えていたら（ログアウト → ログインなど）、設定 autoRegisterPath があれば自動で戻す
+        try {
+            await ensureLocalReplicaRegistered(this.context, this.vfs.serverName, this.vfs.projectId, this.vfs.projectName);
+        } catch (error) {
+            syncLog(`auto-register: 失敗しました: ${describeError(error)}`);
+        }
         const scmPersists = GlobalStateManager.getServerProjectSCMPersists(this.context, this.vfs.serverName, this.vfs.projectId);
         Object.values(scmPersists).forEach(async scmPersist => {
             const scmProto = supportedSCMs.find(scm => scm.label===scmPersist.label);
@@ -152,6 +160,8 @@ export class SCMCollectionProvider extends vscode.Disposable {
         } catch (error) {
             // permanently remove failed scm
             // this.vfs.setProjectSCMPersist(scm.scmKey, undefined);
+            // [local] 同期の記録にも残す
+            syncLog(`【同期が止まっています】 ${scmProto.label} を始められませんでした（${decodeURI(baseUri.toString())}）: ${describeError(error)}`);
             vscode.window.showErrorMessage( vscode.l10n.t('"{scm}" creation failed.', {scm:scmProto.label}) );
             return undefined;
         }
